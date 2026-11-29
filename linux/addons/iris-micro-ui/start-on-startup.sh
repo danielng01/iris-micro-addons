@@ -4,8 +4,7 @@ set -e
 
 BASE_DIR="$(cd "$(dirname "$0")" && pwd)"
 XSETUP="/usr/share/sddm/scripts/Xsetup"
-CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/iris-micro"
-ENV_FILE="$CONFIG_DIR/settings.env"
+ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/iris-micro/settings.env"
 CURRENT_USER="$(id -un)"
 
 # Before login
@@ -15,6 +14,8 @@ sudo tee -a "$XSETUP" > /dev/null <<EOF
 
 # BEGIN IRIS MICRO
 (
+    export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
     IRIS_TEMPERATURE=3400
     IRIS_BRIGHTNESS=80
 
@@ -33,11 +34,23 @@ sudo tee -a "$XSETUP" > /dev/null <<EOF
         esac
     fi
 
-    cd "$BASE_DIR" && runuser -u "$CURRENT_USER" -- \
-        sh iris-micro.sh \
-        "\$IRIS_TEMPERATURE" \
-        "\$IRIS_BRIGHTNESS"
-)
+    echo "DISPLAY: \$DISPLAY"
+    echo "Temperature: \$IRIS_TEMPERATURE"
+    echo "Brightness: \$IRIS_BRIGHTNESS"
+
+    xhost +SI:localuser:$CURRENT_USER
+
+    /usr/sbin/runuser -u "$CURRENT_USER" -- env DISPLAY="\$DISPLAY" \
+        sh -c 'cd "$BASE_DIR" && sh iris-micro.sh "\$1" "\$2"' \
+        sh "\$IRIS_TEMPERATURE" "\$IRIS_BRIGHTNESS"
+
+    RESULT=\$?
+
+    xhost -SI:localuser:$CURRENT_USER
+
+    echo "Iris Micro exit code: \$RESULT"
+
+) 2>&1 | logger -t iris-micro-startup
 # END IRIS MICRO
 EOF
 
@@ -52,6 +65,7 @@ Exec=python3 "$BASE_DIR/iris-micro-ui.py"
 Path=$BASE_DIR
 Terminal=false
 Hidden=false
+X-LXQt-Need-Tray=false
 EOF
 
 echo "Iris Micro startup installed successfully."
