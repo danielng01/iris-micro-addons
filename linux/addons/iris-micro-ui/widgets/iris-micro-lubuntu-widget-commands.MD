@@ -5,7 +5,7 @@ click
 /usr/bin/env -C /home/danielng01/Desktop/iris-micro-ui python3 iris-micro-ui.py
 
 wheel up
-bash -c "source ~/.config/iris-micro/settings.env; ((IRIS_TEMPERATURE+=500)); ((IRIS_TEMPERATURE>6500)) && IRIS_TEMPERATURE=6500; declare -p IRIS_TEMPERATURE IRIS_BRIGHTNESS | sed 's/^declare -- //' > ~/.config/iris-micro/settings.env; cd ~/Desktop/iris-micro-ui; sh iris-micro.sh \$IRIS_TEMPERATURE \$IRIS_BRIGHTNESS"
+bash -c "source /home/danielng01/.config/iris-micro/settings.env; ((IRIS_TEMPERATURE+=500)); ((IRIS_TEMPERATURE>6500)) && IRIS_TEMPERATURE=6500; printf 'IRIS_TEMPERATURE=%s\nIRIS_BRIGHTNESS=%s\n' $IRIS_TEMPERATURE $IRIS_BRIGHTNESS > /home/danielng01/.config/iris-micro/settings.env; cd /home/danielng01/Desktop/iris-micro-ui; sh iris-micro.sh $IRIS_TEMPERATURE $IRIS_BRIGHTNESS"
 
 wheel down
-bash -c "source ~/.config/iris-micro/settings.env; ((IRIS_TEMPERATURE-=500)); ((IRIS_TEMPERATURE<1000)) && IRIS_TEMPERATURE=1000; declare -p IRIS_TEMPERATURE IRIS_BRIGHTNESS | sed 's/^declare -- //' > ~/.config/iris-micro/settings.env; cd ~/Desktop/iris-micro-ui; sh iris-micro.sh \$IRIS_TEMPERATURE \$IRIS_BRIGHTNESS"
+bash -c "source /home/danielng01/.config/iris-micro/settings.env; ((IRIS_TEMPERATURE-=500)); ((IRIS_TEMPERATURE<1000)) && IRIS_TEMPERATURE=1000; printf 'IRIS_TEMPERATURE=%s\nIRIS_BRIGHTNESS=%s\n' $IRIS_TEMPERATURE $IRIS_BRIGHTNESS > /home/danielng01/.config/iris-micro/settings.env; cd /home/danielng01/Desktop/iris-micro-ui; sh iris-micro.sh $IRIS_TEMPERATURE $IRIS_BRIGHTNESS"
