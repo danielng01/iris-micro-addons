@@ -346,7 +346,7 @@ def read_voice(output, events):
             match = VOICE_SEGMENT.match(line)
             transcript = (match[1] if match else line).strip()
             transcript = re.sub(r'\[[^\]]*\]|\([^)]*\)', '', transcript).strip()
-            if not re.search(r'[A-Za-z]', transcript):
+            if not re.search(r'[A-Za-z0-9]', transcript):
                 continue
             print('[Whisper] ' + transcript, flush=True)
             events.put(('preview', transcript))
