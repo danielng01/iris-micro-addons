@@ -147,6 +147,8 @@ def request_display_tool(command):
         for name, argument, minimum, maximum, _ in tools:
             if function.get('name') == name:
                 value = arguments.get(argument)
+                if isinstance(value, str) and value.isdigit():
+                    value = int(value)
                 if type(value) is int and minimum <= value <= maximum:
                     return name, argument, value
     raise ValueError('The model did not return a valid tool call. Try “brightness to 40%” or “blue light to 2700 K”.')
@@ -330,26 +332,26 @@ def stop_listening():
 
 
 def read_voice(output, events):
-    segments = []
     with output:
         for raw_line in output:
-            line = raw_line.strip()
-            if line == '[Start speaking]':
+            line = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', raw_line).strip()
+            if not line:
+                continue
+            print('[Whisper raw] ' + line, flush=True)
+            if 'Start speaking' in line:
                 events.put(('ready', ''))
-            elif line.startswith('### Transcription ') and ' START' in line:
-                segments.clear()
-            elif line.startswith('### Transcription ') and line.endswith(' END'):
-                if segments:
-                    transcript = ' '.join(segments)
-                    print('[Whisper] ' + transcript, flush=True)
-                    events.put(('transcript', transcript))
-                segments.clear()
-            else:
-                match = VOICE_SEGMENT.match(line)
-                if match:
-                    segment = match[1].strip()
-                    if segment and not re.fullmatch(r'\[[^\]]+\]|\([^()]+\)|[♪♫\W]+', segment):
-                        segments.append(segment)
+                continue
+            if line.startswith(('###', 'whisper_', 'stream:', 'main:', 'init:', 'ggml_', 'system_info:', 'SDL')):
+                continue
+            match = VOICE_SEGMENT.match(line)
+            transcript = (match[1] if match else line).strip()
+            transcript = re.sub(r'\[[^\]]*\]|\([^)]*\)', '', transcript).strip()
+            if not re.search(r'[A-Za-z]', transcript):
+                continue
+            print('[Whisper] ' + transcript, flush=True)
+            events.put(('preview', transcript))
+            if re.search(r'\b(brightness|blue light|temperature|screen|display|brighter|dimmer|warmer|cooler)\b', transcript, re.I) and (re.search(r'\d', transcript) or re.search(r'\b(one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)\b', transcript, re.I)):
+                events.put(('transcript', transcript))
     events.put(('closed', ''))
 
 
@@ -365,6 +367,10 @@ def watch_voice(child, events):
 
         if kind == 'ready':
             command_status.config(text='Listening… Say one display command.')
+        elif kind == 'preview':
+            command_entry.delete(0, tk.END)
+            command_entry.insert(0, transcript)
+            command_status.config(text='Heard: ' + transcript)
         elif kind == 'transcript':
             stop_listening()
             voice_button.config(text='Start listening')
@@ -395,7 +401,7 @@ def toggle_listening():
 
     whisper_dir = Path.home() / 'whisper.cpp'
     executable = whisper_dir / 'build/bin/whisper-stream'
-    model = whisper_dir / 'models/ggml-base.bin'
+    model = next((p for p in (whisper_dir / 'models/ggml-small.en.bin', whisper_dir / 'models/ggml-base.en.bin', whisper_dir / 'models/ggml-base.bin') if p.is_file()), whisper_dir / 'models/ggml-base.en.bin')
     for path in (executable, model):
         if not path.is_file():
             command_status.config(text=f'Missing Whisper file: {path.name}')
@@ -405,8 +411,8 @@ def toggle_listening():
     try:
         voice_process = subprocess.Popen(
             [
-                str(executable), '-m', str(model), '-l', 'en',
-                '--no-gpu', '-t', '6', '--step', '0', '--length', '5000',
+                'stdbuf', '-o0', str(executable), '-m', str(model), '-l', 'en',
+                '--no-gpu', '-t', '6', '--step', '1000', '--length', '5000',
             ],
             cwd=whisper_dir,
             env={**os.environ, 'SDL_AUDIODRIVER': 'alsa'},
