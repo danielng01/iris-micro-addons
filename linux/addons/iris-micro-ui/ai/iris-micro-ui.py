@@ -405,7 +405,7 @@ def toggle_listening():
     try:
         voice_process = subprocess.Popen(
             [
-                str(executable), '-m', str(model), '-l', 'auto',
+                str(executable), '-m', str(model), '-l', 'en',
                 '--no-gpu', '-t', '6', '--step', '0', '--length', '5000',
             ],
             cwd=whisper_dir,
