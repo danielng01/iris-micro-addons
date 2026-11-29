@@ -3,7 +3,6 @@ import tkinter as tk
 import subprocess
 import os
 import logging
-import re
 import sys
 import json
 import queue
@@ -25,10 +24,11 @@ CARD = '#1c1f26'
 TEXT = '#f5f5f7'
 MUTED = '#858995'
 ACCENT = '#ffb76b'
+OLLAMA_MODEL = 'gemma4:e4b'
 
 root = tk.Tk()
 root.title('Iris Micro')
-root.geometry('440x485')
+root.geometry('440x545')
 root.resizable(False, False)
 root.configure(bg=BG)
 CONFIG_DIR = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'iris-micro')
@@ -78,17 +78,19 @@ logo_original = tk.PhotoImage(data=LOGO_DATA)
 logo_image = logo_original.subsample(2, 2)
 root.iconphoto(True, logo_original)
 
-def apply():
+def apply(on_started=None):
     global pending, process
     pending = None
     if process is not None and process.poll() is None:
-        pending = root.after(50, apply)
+        pending = root.after(50, apply, on_started)
         return
     logger.debug('Running %s with %s K and %s%% brightness', SCRIPT, temperature.get(), brightness.get())
     process = subprocess.Popen(['sh', SCRIPT, str(temperature.get()),
                                 str(brightness.get())], cwd=BASE_DIR,
                                stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
+    if on_started is not None:
+        on_started(process)
 
 def update():
     global pending
@@ -96,94 +98,102 @@ def update():
     if pending is None:
         pending = root.after(80, apply)
 
-def explicit_brightness(command):
-    match = re.fullmatch(
-        r'(?:set (?:the )?brightness to|(?:сложи|задай|настрой) яркостта(?: на екрана)? на) '
-        r'([0-9]{1,3})(?:\s*(?:%|percent|процента))?[.!]?',
-        ' '.join(command.casefold().split()),
-    )
-    if match:
-        percent = int(match[1])
-        if 10 <= percent <= 100:
-            return percent
-    return None
-
-
-def request_brightness(command):
-    explicit = explicit_brightness(command)
+def request_display_tool(command):
+    tools = [
+        ('set_brightness', 'percent', 10, 100,
+         'Set screen brightness (яркост) in percent.'),
+        ('set_blue_light', 'kelvin', 1000, 6500,
+         'Set screen color temperature in Kelvin (синя светлина, цветна температура). '
+         'Lower Kelvin means warmer colors and less blue light.'),
+    ]
     payload = {
-        'model': 'gemma4:e4b',
+        'model': OLLAMA_MODEL,
         'stream': False,
         'think': False,
-        'options': {'temperature': 0, 'num_predict': 128},
-        'messages': [
-            {'role': 'user', 'content': command},
-        ],
+        'options': {'temperature': 0, 'num_predict': 256},
+        'messages': [{'role': 'user', 'content': command}],
         'tools': [{
             'type': 'function',
             'function': {
-                'name': 'set_brightness',
-                'description': 'Set absolute display brightness. Bulgarian: задай яркостта на екрана.',
+                'name': name,
+                'description': description,
                 'parameters': {
                     'type': 'object',
-                    'properties': {'percent': {
-                        'type': 'integer', 'description': 'Exact requested brightness from 10 to 100 percent.',
+                    'properties': {argument: {
+                        'type': 'integer', 'minimum': minimum, 'maximum': maximum,
+                        'description': description,
                     }},
-                    'required': ['percent'],
+                    'required': [argument],
                 },
             },
-        }],
+        } for name, argument, minimum, maximum, description in tools],
     }
     request = urllib.request.Request(
         'http://127.0.0.1:11434/api/chat',
         data=json.dumps(payload).encode('utf-8'),
         headers={'Content-Type': 'application/json'},
     )
-    logger.debug('POST %s, model=%s, command=%r', request.full_url, payload['model'], command)
+    logger.debug('POST %s, model=%s, command=%r', request.full_url, OLLAMA_MODEL, command)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=30) as response:
-        logger.debug('Ollama HTTP %s', response.status)
         data = json.load(response)
-        logger.debug('Ollama response: %s', json.dumps(data, ensure_ascii=False))
-        calls = data.get('message', {}).get('tool_calls') or []
+    logger.debug('Ollama response: %s', json.dumps(data, ensure_ascii=False))
+    calls = data.get('message', {}).get('tool_calls') or []
     if len(calls) == 1:
         function = calls[0].get('function', {})
-        percent = function.get('arguments', {}).get('percent')
-        if function.get('name') == 'set_brightness' and type(percent) is int and 10 <= percent <= 100:
-            if explicit is None or percent == explicit:
-                return percent
-    if explicit is not None:
-        logger.warning('Invalid FunctionGemma tool call. Using explicit brightness from input: %s%%', explicit)
-        return explicit
-    raise ValueError('Въведи конкретна яркост от 10% до 100%.')
+        arguments = function.get('arguments', {})
+        for name, argument, minimum, maximum, _ in tools:
+            if function.get('name') == name:
+                value = arguments.get(argument)
+                if type(value) is int and minimum <= value <= maximum:
+                    return name, argument, value
+    raise ValueError('The model did not return a valid tool call. Try “brightness to 40%” or “blue light to 2700 K”.')
 
 
 def submit_command(event=None):
     command = command_entry.get().strip()
-    logger.debug('Submit event (%s), input=%r', 'Enter' if event else 'button', command)
     if not command or command_button['state'] == tk.DISABLED:
         return
     command_button.config(state=tk.DISABLED)
-    command_status.config(text='FunctionGemma обработва командата…')
+    command_status.config(text='Thinking… (' + OLLAMA_MODEL + ')')
     result = queue.Queue()
 
     def worker():
         try:
-            result.put(request_brightness(command))
+            result.put(request_display_tool(command))
         except urllib.error.HTTPError as error:
-            try:
-                detail = error.read(4096).decode('utf-8', errors='replace')
-            except OSError:
-                detail = error.reason
-            logger.error('Ollama HTTP %s: %s', error.code, detail)
-            result.put('Изпълни ollama pull functiongemma.' if error.code == 404
-                       else 'Ollama върна HTTP грешка ' + str(error.code) + '.')
+            logger.error('Ollama HTTP %s', error.code)
+            result.put('Run ollama pull ' + OLLAMA_MODEL + '.' if error.code == 404
+                       else 'Ollama returned HTTP error ' + str(error.code) + '.')
         except OSError as error:
             logger.error('Ollama connection or read error: %s', error)
-            result.put('Провери дали Ollama работи на порт 11434.')
+            result.put('Check that Ollama is running on port 11434.')
         except (ValueError, TypeError, AttributeError) as error:
             logger.error('Ollama response rejected: %s', error)
-            result.put('Въведи конкретна яркост от 10% до 100%.')
+            result.put('The model did not return a valid tool call. Try “brightness to 40%” or “blue light to 2700 K”.')
+
+    def finish(text):
+        command_status.config(text=text)
+        command_button.config(state=tk.NORMAL)
+
+    def check_apply(child, stages):
+        exit_code = child.poll()
+        if exit_code is None:
+            root.after(50, check_apply, child, stages)
+            return
+        finish(stages + ('\nDone' if exit_code == 0
+                         else '\nFailed to apply settings (exit code ' + str(exit_code) + ').'))
+
+    def invoke(name, value, selected, signature):
+        global pending
+        stages = selected + '\nCalling function: ' + signature
+        command_status.config(text=stages)
+        setting = brightness if name == 'set_brightness' else temperature
+        setting.set(value)
+        save_settings()
+        if pending is not None:
+            root.after_cancel(pending)
+        apply(lambda child: check_apply(child, stages))
 
     def check_result():
         try:
@@ -191,14 +201,14 @@ def submit_command(event=None):
         except queue.Empty:
             root.after(50, check_result)
             return
-        command_button.config(state=tk.NORMAL)
-        if isinstance(value, int):
-            logger.debug('Accepted set_brightness(percent=%s)', value)
-            brightness.set(value)
-            update()
-            command_status.config(text='set_brightness(percent=' + str(value) + ')')
-        else:
-            command_status.config(text=value)
+        if isinstance(value, str):
+            finish(value)
+            return
+        name, argument, setting_value = value
+        signature = f'{name}({argument}={setting_value})'
+        selected = 'Selected function: ' + signature
+        command_status.config(text=selected)
+        root.after(250, invoke, name, setting_value, selected, signature)
 
     threading.Thread(target=worker, daemon=True).start()
     root.after(50, check_result)
@@ -292,10 +302,10 @@ command_entry = tk.Entry(command_row, bg=CARD, fg=TEXT, insertbackground=TEXT,
                          relief=tk.FLAT, font=('Sans', 11))
 command_entry.pack(side='left', fill='x', expand=True, ipady=8)
 command_entry.bind('<Return>', submit_command)
-command_button = tk.Button(command_row, text='Изпълни', command=submit_command,
+command_button = tk.Button(command_row, text='Run', command=submit_command,
                            bg='#292d36', fg=TEXT, relief=tk.FLAT, padx=10, pady=6)
 command_button.pack(side='right', padx=(8, 0))
-command_status = tk.Label(root, text='Пример: сложи яркостта на 40%', bg=BG, fg=MUTED,
+command_status = tk.Label(root, text='Examples: brightness to 40% · blue light to 2700 K', bg=BG, fg=MUTED,
                           wraplength=395, font=('Sans', 9))
 command_status.pack(pady=(5, 0))
 
@@ -410,11 +420,6 @@ try:
 except (OSError, RuntimeError) as error:
     print('Global shortcuts unavailable:', error, flush=True)
 
-menu = tk.Menu(root)
-app_menu = tk.Menu(menu, tearoff=False)
-app_menu.add_command(label='Exit Iris Micro', command=on_close)
-menu.add_cascade(label='File', menu=app_menu)
-root.config(menu=menu)
 root.protocol('WM_DELETE_WINDOW', on_close)
 update()
 root.mainloop()
