@@ -2,6 +2,7 @@
 import tkinter as tk
 import subprocess
 import os
+from pynput import keyboard
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(BASE_DIR, 'iris-micro.sh')
@@ -123,4 +124,27 @@ button.bind('<Enter>',lambda e: button.config(bg='#383d48'))
 button.bind('<Leave>',lambda e: button.config(bg='#292d36'))
 tk.Label(root,text='Iris Micro  ·  Display control',font=('Sans',9),bg=BG,fg=MUTED).pack(pady=5)
 update()
-root.mainloop()
+def change_temperature(amount):
+    temperature.set(max(1000, min(6500, temperature.get() + amount)))
+    update()
+
+
+def change_brightness(amount):
+    brightness.set(max(10, min(100, brightness.get() + amount)))
+    update()
+
+
+hotkeys = keyboard.GlobalHotKeys({
+    '<ctrl>+<alt>+<up>': lambda: root.after(0, change_temperature, 100),
+    '<ctrl>+<alt>+<down>': lambda: root.after(0, change_temperature, -100),
+    '<ctrl>+<alt>+<page_up>': lambda: root.after(0, change_brightness, 5),
+    '<ctrl>+<alt>+<page_down>': lambda: root.after(0, change_brightness, -5)
+})
+
+hotkeys.start()
+
+try:
+    root.mainloop()
+finally:
+    hotkeys.stop()
+
