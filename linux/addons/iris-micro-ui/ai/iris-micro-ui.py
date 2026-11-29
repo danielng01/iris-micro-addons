@@ -6,6 +6,7 @@ import logging
 import sys
 import json
 import queue
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -312,6 +313,7 @@ command_status.pack(pady=(5, 0))
 
 
 voice_process = None
+VOICE_SEGMENT = re.compile(r'^\[[\d:.,]+\s+-->\s+[\d:.,]+\]\s*(.*)$')
 
 
 def stop_listening():
@@ -327,17 +329,57 @@ def stop_listening():
             child.wait()
 
 
-def watch_voice(child):
+def read_voice(output, events):
+    segments = []
+    with output:
+        for raw_line in output:
+            line = raw_line.strip()
+            if line == '[Start speaking]':
+                events.put(('ready', ''))
+            elif line.startswith('### Transcription ') and ' START' in line:
+                segments.clear()
+            elif line.startswith('### Transcription ') and line.endswith(' END'):
+                if segments:
+                    transcript = ' '.join(segments)
+                    print('[Whisper] ' + transcript, flush=True)
+                    events.put(('transcript', transcript))
+                segments.clear()
+            else:
+                match = VOICE_SEGMENT.match(line)
+                if match:
+                    segment = match[1].strip()
+                    if segment and not re.fullmatch(r'\[[^\]]+\]|\([^()]+\)|[♪♫\W]+', segment):
+                        segments.append(segment)
+    events.put(('closed', ''))
+
+
+def watch_voice(child, events):
     if child is not voice_process:
         return
-    exit_code = child.poll()
-    if exit_code is None:
-        root.after(200, watch_voice, child)
-        return
-    stop_listening()
-    voice_button.config(text='Start listening')
-    if exit_code:
-        command_status.config(text=f'Whisper exited ({exit_code}). Check the terminal.')
+    while True:
+        try:
+            kind, transcript = events.get_nowait()
+        except queue.Empty:
+            root.after(50, watch_voice, child, events)
+            return
+
+        if kind == 'ready':
+            command_status.config(text='Listening… Say one display command.')
+        elif kind == 'transcript':
+            stop_listening()
+            voice_button.config(text='Start listening')
+            command_entry.delete(0, tk.END)
+            command_entry.insert(0, transcript)
+            command_button.config(state=tk.NORMAL)
+            submit_command()
+            return
+        elif kind == 'closed':
+            exit_code = child.poll()
+            stop_listening()
+            voice_button.config(text='Start listening')
+            command_button.config(state=tk.NORMAL)
+            command_status.config(text=f'Whisper stopped (exit: {exit_code}). Check the terminal.')
+            return
 
 
 def toggle_listening():
@@ -345,7 +387,10 @@ def toggle_listening():
     if voice_process is not None:
         stop_listening()
         voice_button.config(text='Start listening')
+        command_button.config(state=tk.NORMAL)
         command_status.config(text='Microphone stopped.')
+        return
+    if command_button['state'] == tk.DISABLED:
         return
 
     whisper_dir = Path.home() / 'whisper.cpp'
@@ -358,24 +403,30 @@ def toggle_listening():
             return
 
     try:
-        # Inherit the terminal so Whisper can display live transcription.
         voice_process = subprocess.Popen(
             [
                 str(executable), '-m', str(model), '-l', 'auto',
-                '--no-gpu', '-t', '6', '--step', '1000', '--length', '5000',
+                '--no-gpu', '-t', '6', '--step', '0', '--length', '5000',
             ],
             cwd=whisper_dir,
             env={**os.environ, 'SDL_AUDIODRIVER': 'alsa'},
             stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            encoding='utf-8',
+            errors='replace',
         )
     except OSError as error:
         command_status.config(text='Could not start Whisper. Check the terminal.')
         print(f'Could not start Whisper: {error}', file=sys.stderr, flush=True)
         return
 
+    child = voice_process
+    events = queue.Queue()
+    command_button.config(state=tk.DISABLED)
     voice_button.config(text='Stop listening')
-    command_status.config(text='Listening. Live transcription appears in the terminal.')
-    root.after(200, watch_voice, voice_process)
+    command_status.config(text='Starting Whisper…')
+    threading.Thread(target=read_voice, args=(child.stdout, events), daemon=True).start()
+    root.after(50, watch_voice, child, events)
 
 
 voice_button = tk.Button(command_row, text='Start listening', command=toggle_listening,
