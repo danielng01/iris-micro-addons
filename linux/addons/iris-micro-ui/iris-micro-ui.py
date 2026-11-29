@@ -2,7 +2,6 @@
 import tkinter as tk
 import subprocess
 import os
-from pynput import keyboard
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(BASE_DIR, 'iris-micro.sh')
@@ -17,8 +16,45 @@ root.title('Iris Micro')
 root.geometry('440x420')
 root.resizable(False, False)
 root.configure(bg=BG)
-temperature = tk.IntVar(value=3400)
-brightness = tk.IntVar(value=80)
+CONFIG_DIR = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'iris-micro')
+ENV_FILE = os.path.join(CONFIG_DIR, 'settings.env')
+
+
+def load_settings():
+    try:
+        with open(ENV_FILE, 'r') as f:
+            for line in f:
+                key, sep, value = line.strip().partition('=')
+                if sep and key in ('IRIS_TEMPERATURE', 'IRIS_BRIGHTNESS'):
+                    os.environ[key] = value
+    except OSError:
+        pass
+
+
+def get_setting(key, default, minimum, maximum):
+    try:
+        return max(minimum, min(maximum, int(os.environ.get(key, default))))
+    except ValueError:
+        return default
+
+
+load_settings()
+temperature = tk.IntVar(value=get_setting('IRIS_TEMPERATURE', 3400, 1000, 6500))
+brightness = tk.IntVar(value=get_setting('IRIS_BRIGHTNESS', 80, 10, 100))
+
+
+def save_settings():
+    os.environ['IRIS_TEMPERATURE'] = str(temperature.get())
+    os.environ['IRIS_BRIGHTNESS'] = str(brightness.get())
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(ENV_FILE + '.tmp', 'w') as f:
+            f.write('IRIS_TEMPERATURE=' + os.environ['IRIS_TEMPERATURE'] + '\n')
+            f.write('IRIS_BRIGHTNESS=' + os.environ['IRIS_BRIGHTNESS'] + '\n')
+        os.replace(ENV_FILE + '.tmp', ENV_FILE)
+    except OSError as error:
+        print('Unable to save settings:', error)
+
 pending = None
 process = None
 
@@ -38,6 +74,7 @@ def apply():
 
 def update():
     global pending
+    save_settings()
     if pending is None:
         pending = root.after(80, apply)
 
@@ -47,11 +84,12 @@ def interpolate(a, b, ratio):
     return '#%02x%02x%02x' % tuple(round(v+(w-v)*ratio) for v,w in zip(x,y))
 
 class ModernSlider(tk.Canvas):
-    def __init__(self, parent, variable, maximum, step, colors):
+    def __init__(self, parent, variable, maximum, step, colors, minimum=0):
         super().__init__(parent, width=350, height=38, bg=CARD,
                          highlightthickness=0, cursor='hand2', takefocus=True)
         self.variable = variable
         self.maximum = maximum
+        self.minimum = minimum
         self.step = step
         self.left, self.right = 14, 336
         width = self.right-self.left
@@ -73,18 +111,18 @@ class ModernSlider(tk.Canvas):
     def move(self, event):
         self.focus_set()
         ratio = max(0,min(1,(event.x-self.left)/(self.right-self.left)))
-        self.variable.set(round(ratio*self.maximum/self.step)*self.step)
+        self.variable.set(round((self.minimum+ratio*(self.maximum-self.minimum))/self.step)*self.step)
         update()
 
     def adjust(self, direction):
-        self.variable.set(max(0,min(self.maximum,self.variable.get()+direction*self.step)))
+        self.variable.set(max(self.minimum,min(self.maximum,self.variable.get()+direction*self.step)))
         update()
 
     def redraw(self, *args):
-        x = self.left+(self.right-self.left)*self.variable.get()/self.maximum
+        x = self.left+(self.right-self.left)*(self.variable.get()-self.minimum)/(self.maximum-self.minimum)
         self.coords(self.handle,x-11,8,x+11,30)
 
-def section(title, variable, suffix, maximum, step, colors, left, right, accent):
+def section(title, variable, suffix, maximum, step, colors, left, right, accent, minimum=0):
     card = tk.Frame(root,bg=CARD)
     card.pack(fill='x',padx=22,pady=6)
     header = tk.Frame(card,bg=CARD)
@@ -96,7 +134,7 @@ def section(title, variable, suffix, maximum, step, colors, left, right, accent)
         value.config(text=str(variable.get())+suffix)
     variable.trace_add('write',refresh)
     refresh()
-    ModernSlider(card,variable,maximum,step,colors).pack(pady=(8,0))
+    ModernSlider(card,variable,maximum,step,colors,minimum).pack(pady=(8,0))
     footer = tk.Frame(card,bg=CARD)
     footer.pack(fill='x',padx=22,pady=(0,12))
     for text,side in [(left,'left'),(right,'right')]:
@@ -114,8 +152,8 @@ heading = tk.Frame(header,bg=BG)
 heading.pack(side='left')
 tk.Label(heading,text='Iris Micro',font=('Sans',22,'bold'),bg=BG,fg=TEXT).pack(anchor='w')
 tk.Label(heading,text='Display comfort',font=('Sans',10),bg=BG,fg=MUTED).pack(anchor='w')
-section('Blue light',temperature,' K',6500,100,['#ff6534','#ffcf91','#83baff'],'Warmer','Cooler',ACCENT)
-section('Brightness',brightness,'%',100,1,['#30323a','#ffffff'],'Dimmer','Brighter',TEXT)
+section('Blue light',temperature,' K',6500,100,['#ff6534','#ffcf91','#83baff'],'Warmer','Cooler',ACCENT,minimum=1000)
+section('Brightness',brightness,'%',100,1,['#30323a','#ffffff'],'Dimmer','Brighter',TEXT,minimum=10)
 button = tk.Button(root,text='Reset to defaults',command=reset,font=('Sans',11,'bold'),
                    bg='#292d36',fg=TEXT,activebackground='#414651',activeforeground=TEXT,
                    relief=tk.FLAT,bd=0,cursor='hand2',pady=10)
@@ -123,28 +161,121 @@ button.pack(fill='x',padx=22,pady=(12,8))
 button.bind('<Enter>',lambda e: button.config(bg='#383d48'))
 button.bind('<Leave>',lambda e: button.config(bg='#292d36'))
 tk.Label(root,text='Iris Micro  ·  Display control',font=('Sans',9),bg=BG,fg=MUTED).pack(pady=5)
-update()
-def change_temperature(amount):
-    temperature.set(max(1000, min(6500, temperature.get() + amount)))
-    update()
+def on_close():
+    global pending
+    save_settings()
+    if pending is not None:
+        root.after_cancel(pending)
+        pending = None
+        if process is not None and process.poll() is None:
+            root.after(50, on_close_pending)
+            return
+        apply()
+    root.destroy()
 
 
-def change_brightness(amount):
-    brightness.set(max(10, min(100, brightness.get() + amount)))
-    update()
+def on_close_pending():
+    if process is not None and process.poll() is None:
+        root.after(50, on_close_pending)
+        return
+    apply()
+    root.destroy()
 
 
-hotkeys = keyboard.GlobalHotKeys({
-    '<ctrl>+<alt>+<up>': lambda: root.after(0, change_temperature, 100),
-    '<ctrl>+<alt>+<down>': lambda: root.after(0, change_temperature, -100),
-    '<ctrl>+<alt>+<page_up>': lambda: root.after(0, change_brightness, 5),
-    '<ctrl>+<alt>+<page_down>': lambda: root.after(0, change_brightness, -5)
-})
+# Global X11 shortcuts (independent of Tk window focus)
+import ctypes as C
+import ctypes.util
 
-hotkeys.start()
+class XKeyEvent(C.Structure):
+    _fields_ = [('type', C.c_int), ('serial', C.c_ulong),
+                ('send_event', C.c_int), ('display', C.c_void_p),
+                ('window', C.c_ulong), ('root', C.c_ulong),
+                ('subwindow', C.c_ulong), ('time', C.c_ulong),
+                ('x', C.c_int), ('y', C.c_int), ('x_root', C.c_int),
+                ('y_root', C.c_int), ('state', C.c_uint),
+                ('keycode', C.c_uint), ('same_screen', C.c_int)]
+
+class XEvent(C.Union):
+    _fields_ = [('type', C.c_int), ('key', XKeyEvent), ('pad', C.c_long * 24)]
+
+
+def start_global_shortcuts():
+    x = C.CDLL(ctypes.util.find_library('X11') or 'libX11.so.6')
+    def bind(name, result, *args):
+        f = getattr(x, name)
+        f.restype = result
+        f.argtypes = args
+        return f
+    D, U, I = C.c_void_p, C.c_ulong, C.c_int
+    display = bind('XOpenDisplay', D, C.c_char_p)(None)
+    if not display:
+        raise RuntimeError('Cannot open X11 display')
+    window = bind('XDefaultRootWindow', U, D)(display)
+    keysym = bind('XStringToKeysym', U, C.c_char_p)
+    keycode = bind('XKeysymToKeycode', C.c_ubyte, D, U)
+    grab = bind('XGrabKey', I, D, I, C.c_uint, U, I, I, I)
+    sync = bind('XSync', I, D, I)
+    pending_events = bind('XPending', I, D)
+    next_event = bind('XNextEvent', I, D, C.POINTER(XEvent))
+    close = bind('XCloseDisplay', I, D)
+    actions = {}
+    errors = []
+    handler_type = C.CFUNCTYPE(I, D, D)
+    @handler_type
+    def error_handler(d, event):
+        errors.append(True)
+        return 0
+    set_handler = bind('XSetErrorHandler', D, D)
+    old = set_handler(C.cast(error_handler, D))
+    try:
+        for modifiers, name, variable, delta, low, high in [
+            (12, b'Up', temperature, 100, 1000, 6500),
+            (12, b'Down', temperature, -100, 1000, 6500),
+            (12, b'Prior', brightness, 1, 10, 100),
+            (12, b'Next', brightness, -1, 10, 100),
+            (4, b'Prior', temperature, 100, 1000, 6500),
+            (4, b'Next', temperature, -100, 1000, 6500),
+        ]:
+            code = keycode(display, keysym(name))
+            if not code:
+                continue
+            actions[(code, modifiers)] = (variable, delta, low, high)
+            # Control + Alt, with Caps Lock / Num Lock ignored.
+            for extra in (0, 2, 16, 18):
+                grab(display, code, modifiers | extra, window, 0, 1, 1)
+            sync(display, 0)
+            if errors:
+                print('Shortcut conflict:', name.decode(), flush=True)
+                errors.clear()
+    finally:
+        set_handler(old)
+
+    def poll():
+        while pending_events(display):
+            event = XEvent()
+            next_event(display, C.byref(event))
+            if event.type == 2:
+                action = actions.get((event.key.keycode, event.key.state & 0xED))
+                if action is None:
+                    continue
+                variable, delta, low, high = action
+                variable.set(max(low, min(high, variable.get() + delta)))
+                update()
+        root.after(20, poll)
+
+    root.after(20, poll)
+    root.bind('<Destroy>', lambda e: close(display) if e.widget is root else None, add='+')
 
 try:
-    root.mainloop()
-finally:
-    hotkeys.stop()
+    start_global_shortcuts()
+except (OSError, RuntimeError) as error:
+    print('Global shortcuts unavailable:', error, flush=True)
 
+menu = tk.Menu(root)
+app_menu = tk.Menu(menu, tearoff=False)
+app_menu.add_command(label='Exit Iris Micro', command=on_close)
+menu.add_cascade(label='File', menu=app_menu)
+root.config(menu=menu)
+root.protocol('WM_DELETE_WINDOW', on_close)
+update()
+root.mainloop()

@@ -2,7 +2,6 @@
 import tkinter as tk
 import subprocess
 import os
-from pynput import keyboard
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(BASE_DIR, 'iris-micro.sh')
@@ -17,8 +16,45 @@ root.title('Iris Micro')
 root.geometry('440x420')
 root.resizable(False, False)
 root.configure(bg=BG)
-temperature = tk.IntVar(value=3400)
-brightness = tk.IntVar(value=80)
+CONFIG_DIR = os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'iris-micro')
+ENV_FILE = os.path.join(CONFIG_DIR, 'settings.env')
+
+
+def load_settings():
+    try:
+        with open(ENV_FILE, 'r') as f:
+            for line in f:
+                key, sep, value = line.strip().partition('=')
+                if sep and key in ('IRIS_TEMPERATURE', 'IRIS_BRIGHTNESS'):
+                    os.environ[key] = value
+    except OSError:
+        pass
+
+
+def get_setting(key, default, minimum, maximum):
+    try:
+        return max(minimum, min(maximum, int(os.environ.get(key, default))))
+    except ValueError:
+        return default
+
+
+load_settings()
+temperature = tk.IntVar(value=get_setting('IRIS_TEMPERATURE', 3400, 1000, 6500))
+brightness = tk.IntVar(value=get_setting('IRIS_BRIGHTNESS', 80, 10, 100))
+
+
+def save_settings():
+    os.environ['IRIS_TEMPERATURE'] = str(temperature.get())
+    os.environ['IRIS_BRIGHTNESS'] = str(brightness.get())
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(ENV_FILE + '.tmp', 'w') as f:
+            f.write('IRIS_TEMPERATURE=' + os.environ['IRIS_TEMPERATURE'] + '\n')
+            f.write('IRIS_BRIGHTNESS=' + os.environ['IRIS_BRIGHTNESS'] + '\n')
+        os.replace(ENV_FILE + '.tmp', ENV_FILE)
+    except OSError as error:
+        print('Unable to save settings:', error)
+
 pending = None
 process = None
 
@@ -38,6 +74,7 @@ def apply():
 
 def update():
     global pending
+    save_settings()
     if pending is None:
         pending = root.after(80, apply)
 
@@ -47,11 +84,12 @@ def interpolate(a, b, ratio):
     return '#%02x%02x%02x' % tuple(round(v+(w-v)*ratio) for v,w in zip(x,y))
 
 class ModernSlider(tk.Canvas):
-    def __init__(self, parent, variable, maximum, step, colors):
+    def __init__(self, parent, variable, maximum, step, colors, minimum=0):
         super().__init__(parent, width=350, height=38, bg=CARD,
                          highlightthickness=0, cursor='hand2', takefocus=True)
         self.variable = variable
         self.maximum = maximum
+        self.minimum = minimum
         self.step = step
         self.left, self.right = 14, 336
         width = self.right-self.left
@@ -73,18 +111,18 @@ class ModernSlider(tk.Canvas):
     def move(self, event):
         self.focus_set()
         ratio = max(0,min(1,(event.x-self.left)/(self.right-self.left)))
-        self.variable.set(round(ratio*self.maximum/self.step)*self.step)
+        self.variable.set(round((self.minimum+ratio*(self.maximum-self.minimum))/self.step)*self.step)
         update()
 
     def adjust(self, direction):
-        self.variable.set(max(0,min(self.maximum,self.variable.get()+direction*self.step)))
+        self.variable.set(max(self.minimum,min(self.maximum,self.variable.get()+direction*self.step)))
         update()
 
     def redraw(self, *args):
-        x = self.left+(self.right-self.left)*self.variable.get()/self.maximum
+        x = self.left+(self.right-self.left)*(self.variable.get()-self.minimum)/(self.maximum-self.minimum)
         self.coords(self.handle,x-11,8,x+11,30)
 
-def section(title, variable, suffix, maximum, step, colors, left, right, accent):
+def section(title, variable, suffix, maximum, step, colors, left, right, accent, minimum=0):
     card = tk.Frame(root,bg=CARD)
     card.pack(fill='x',padx=22,pady=6)
     header = tk.Frame(card,bg=CARD)
@@ -96,7 +134,7 @@ def section(title, variable, suffix, maximum, step, colors, left, right, accent)
         value.config(text=str(variable.get())+suffix)
     variable.trace_add('write',refresh)
     refresh()
-    ModernSlider(card,variable,maximum,step,colors).pack(pady=(8,0))
+    ModernSlider(card,variable,maximum,step,colors,minimum).pack(pady=(8,0))
     footer = tk.Frame(card,bg=CARD)
     footer.pack(fill='x',padx=22,pady=(0,12))
     for text,side in [(left,'left'),(right,'right')]:
@@ -114,8 +152,8 @@ heading = tk.Frame(header,bg=BG)
 heading.pack(side='left')
 tk.Label(heading,text='Iris Micro',font=('Sans',22,'bold'),bg=BG,fg=TEXT).pack(anchor='w')
 tk.Label(heading,text='Display comfort',font=('Sans',10),bg=BG,fg=MUTED).pack(anchor='w')
-section('Blue light',temperature,' K',6500,100,['#ff6534','#ffcf91','#83baff'],'Warmer','Cooler',ACCENT)
-section('Brightness',brightness,'%',100,1,['#30323a','#ffffff'],'Dimmer','Brighter',TEXT)
+section('Blue light',temperature,' K',6500,100,['#ff6534','#ffcf91','#83baff'],'Warmer','Cooler',ACCENT,minimum=1000)
+section('Brightness',brightness,'%',100,1,['#30323a','#ffffff'],'Dimmer','Brighter',TEXT,minimum=10)
 button = tk.Button(root,text='Reset to defaults',command=reset,font=('Sans',11,'bold'),
                    bg='#292d36',fg=TEXT,activebackground='#414651',activeforeground=TEXT,
                    relief=tk.FLAT,bd=0,cursor='hand2',pady=10)
@@ -123,28 +161,27 @@ button.pack(fill='x',padx=22,pady=(12,8))
 button.bind('<Enter>',lambda e: button.config(bg='#383d48'))
 button.bind('<Leave>',lambda e: button.config(bg='#292d36'))
 tk.Label(root,text='Iris Micro  ·  Display control',font=('Sans',9),bg=BG,fg=MUTED).pack(pady=5)
+def on_close():
+    global pending
+    save_settings()
+    if pending is not None:
+        root.after_cancel(pending)
+        pending = None
+        if process is not None and process.poll() is None:
+            root.after(50, on_close_pending)
+            return
+        apply()
+    root.destroy()
+
+
+def on_close_pending():
+    if process is not None and process.poll() is None:
+        root.after(50, on_close_pending)
+        return
+    apply()
+    root.destroy()
+
+
+root.protocol('WM_DELETE_WINDOW', on_close)
 update()
-def change_temperature(amount):
-    temperature.set(max(1000, min(6500, temperature.get() + amount)))
-    update()
-
-
-def change_brightness(amount):
-    brightness.set(max(10, min(100, brightness.get() + amount)))
-    update()
-
-
-hotkeys = keyboard.GlobalHotKeys({
-    '<ctrl>+<alt>+<up>': lambda: root.after(0, change_temperature, 100),
-    '<ctrl>+<alt>+<down>': lambda: root.after(0, change_temperature, -100),
-    '<ctrl>+<alt>+<page_up>': lambda: root.after(0, change_brightness, 5),
-    '<ctrl>+<alt>+<page_down>': lambda: root.after(0, change_brightness, -5)
-})
-
-hotkeys.start()
-
-try:
-    root.mainloop()
-finally:
-    hotkeys.stop()
-
+root.mainloop()
