@@ -114,7 +114,8 @@ def request_brightness(command):
     payload = {
         'model': 'gemma4:e4b',
         'stream': False,
-        'options': {'temperature': 0, 'num_predict': 64},
+        'think': False,
+        'options': {'temperature': 0, 'num_predict': 128},
         'messages': [
             {'role': 'user', 'content': command},
         ],
