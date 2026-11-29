@@ -10,7 +10,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <limits.h>
-#include <signal.h>
+#include <errno.h>
 
 #define WIDTH 400
 #define HEIGHT 280
@@ -41,36 +41,38 @@ static int clamp(int value, int min, int max)
 
 static void init_script_path(void)
 {
-    char executable[PATH_MAX];
-
     ssize_t len = readlink(
         "/proc/self/exe",
-        executable,
-        sizeof(executable) - 1
+        script_path,
+        sizeof(script_path) - 1
     );
 
-    if (len < 0) {
-        snprintf(
-            script_path,
-            sizeof(script_path),
-            "./iris-micro.sh"
-        );
-        return;
+    if (len < 0 ||
+        (size_t)len >= sizeof(script_path) - 1) {
+
+        fprintf(stderr, "Cannot resolve executable path\n");
+        exit(EXIT_FAILURE);
     }
 
-    executable[len] = '\0';
+    script_path[len] = '\0';
 
-    char *slash = strrchr(executable, '/');
+    char *slash = strrchr(script_path, '/');
 
-    if (slash)
-        *slash = '\0';
+    if (!slash) {
+        fprintf(stderr, "Invalid executable path\n");
+        exit(EXIT_FAILURE);
+    }
 
-    snprintf(
-        script_path,
-        sizeof(script_path),
-        "%s/iris-micro.sh",
-        executable
-    );
+    const char suffix[] = "/iris-micro.sh";
+
+    if ((size_t)(slash - script_path) + sizeof(suffix)
+        > sizeof(script_path)) {
+
+        fprintf(stderr, "Script path too long\n");
+        exit(EXIT_FAILURE);
+    }
+
+    memcpy(slash, suffix, sizeof(suffix));
 }
 
 static void apply_gamma(void)
@@ -104,9 +106,31 @@ static void apply_gamma(void)
     }
 
     int status;
+    pid_t result;
 
-    if (waitpid(pid, &status, 0) < 0) {
+    do {
+        result = waitpid(pid, &status, 0);
+    } while (result < 0 && errno == EINTR);
+
+    if (result < 0) {
         perror("waitpid");
+        return;
+    }
+
+    if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+        fprintf(
+            stderr,
+            "iris-micro.sh exited with code %d\n",
+            WEXITSTATUS(status)
+        );
+    }
+
+    if (WIFSIGNALED(status)) {
+        fprintf(
+            stderr,
+            "iris-micro.sh terminated by signal %d\n",
+            WTERMSIG(status)
+        );
     }
 }
 
@@ -209,6 +233,7 @@ static void update_slider(int x)
     int old_brightness = brightness;
 
     if (dragging == 1) {
+
         temperature =
             1000 + position * 5500 / SLIDER_W;
 
@@ -217,6 +242,7 @@ static void update_slider(int x)
     }
 
     if (dragging == 2) {
+
         brightness =
             10 + position * 90 / SLIDER_W;
     }
@@ -234,19 +260,21 @@ int main(void)
     init_script_path();
 
     if (access(script_path, R_OK) != 0) {
+
         fprintf(
             stderr,
             "Cannot find script: %s\n",
             script_path
         );
-        return 1;
+
+        return EXIT_FAILURE;
     }
 
     display = XOpenDisplay(NULL);
 
     if (!display) {
         fprintf(stderr, "Cannot open X11 display\n");
-        return 1;
+        return EXIT_FAILURE;
     }
 
     int screen = DefaultScreen(display);
@@ -297,15 +325,18 @@ int main(void)
     XEvent event;
 
     while (1) {
+
         XNextEvent(display, &event);
 
         switch (event.type) {
 
             case Expose:
+
                 draw();
                 break;
 
             case ButtonPress: {
+
                 if (event.xbutton.button != Button1)
                     break;
 
@@ -313,11 +344,13 @@ int main(void)
                 int y = event.xbutton.y;
 
                 if (y >= 70 && y <= 105) {
+
                     dragging = 1;
                     update_slider(x);
                 }
 
                 else if (y >= 155 && y <= 190) {
+
                     dragging = 2;
                     update_slider(x);
                 }
@@ -326,6 +359,7 @@ int main(void)
                     x >= 30 && x <= 370 &&
                     y >= 225 && y <= 260
                 ) {
+
                     temperature = 6500;
                     brightness = 100;
 
@@ -337,29 +371,27 @@ int main(void)
             }
 
             case MotionNotify:
+
                 if (dragging) {
-
-                    XEvent latest;
-
-                    while (XCheckTypedWindowEvent(
-                        display,
-                        window,
-                        MotionNotify,
-                        &latest
-                    )) {
-                        event = latest;
-                    }
-
                     update_slider(event.xmotion.x);
                 }
+
                 break;
 
             case ButtonRelease:
-                if (event.xbutton.button == Button1)
+
+                if (event.xbutton.button == Button1) {
+
+                    if (dragging)
+                        update_slider(event.xbutton.x);
+
                     dragging = 0;
+                }
+
                 break;
 
             case ClientMessage:
+
                 if ((Atom)event.xclient.data.l[0]
                     == wm_delete) {
 
@@ -367,8 +399,9 @@ int main(void)
                     XDestroyWindow(display, window);
                     XCloseDisplay(display);
 
-                    return 0;
+                    return EXIT_SUCCESS;
                 }
+
                 break;
         }
     }
