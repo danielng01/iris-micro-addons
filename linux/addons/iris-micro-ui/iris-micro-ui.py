@@ -271,11 +271,11 @@ try:
 except (OSError, RuntimeError) as error:
     print('Global shortcuts unavailable:', error, flush=True)
 
-menu = tk.Menu(root)
-app_menu = tk.Menu(menu, tearoff=False)
-app_menu.add_command(label='Exit Iris Micro', command=on_close)
-menu.add_cascade(label='File', menu=app_menu)
-root.config(menu=menu)
+#menu = tk.Menu(root)
+#app_menu = tk.Menu(menu, tearoff=False)
+#app_menu.add_command(label='Exit Iris Micro', command=on_close)
+#menu.add_cascade(label='File', menu=app_menu)
+#root.config(menu=menu)
 root.protocol('WM_DELETE_WINDOW', on_close)
 update()
 root.mainloop()
