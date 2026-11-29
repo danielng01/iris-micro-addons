@@ -8,7 +8,9 @@ python3 -m tkinter
 
 Shortcuts
 
-Ctrl + Alt + ↑	Increase temperature by 100 K
-Ctrl + Alt + ↓	Decrease temperature by 100 K
-Ctrl + Alt + Page Up	Increase brightness by 5%
-Ctrl + Alt + Page Down	Decrease brightness by 5%
+Ctrl + Page Up	Temperature +500 K
+Ctrl + Page Down	Temperature −500 K
+Ctrl + Alt + ↑	Temperature +500 K
+Ctrl + Alt + ↓	Temperature −500 K
+Ctrl + Alt + Page Up	Brightness +10%
+Ctrl + Alt + Page Down	Brightness −10%

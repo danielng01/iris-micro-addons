@@ -229,12 +229,12 @@ def start_global_shortcuts():
     old = set_handler(C.cast(error_handler, D))
     try:
         for modifiers, name, variable, delta, low, high in [
-            (12, b'Up', temperature, 100, 1000, 6500),
-            (12, b'Down', temperature, -100, 1000, 6500),
-            (12, b'Prior', brightness, 1, 10, 100),
-            (12, b'Next', brightness, -1, 10, 100),
-            (4, b'Prior', temperature, 100, 1000, 6500),
-            (4, b'Next', temperature, -100, 1000, 6500),
+            (12, b'Up', temperature, 500, 1000, 6500),
+            (12, b'Down', temperature, -500, 1000, 6500),
+            (12, b'Prior', brightness, 10, 10, 100),
+            (12, b'Next', brightness, -10, 10, 100),
+            (4, b'Prior', temperature, 500, 1000, 6500),
+            (4, b'Next', temperature, -500, 1000, 6500),
         ]:
             code = keycode(display, keysym(name))
             if not code:
