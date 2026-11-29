@@ -9,6 +9,7 @@ import queue
 import threading
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 logging.basicConfig(
     level=logging.DEBUG if '--debug' in sys.argv[1:] else logging.WARNING,
@@ -310,8 +311,81 @@ command_status = tk.Label(root, text='Examples: brightness to 40% · blue light 
 command_status.pack(pady=(5, 0))
 
 
+voice_process = None
+
+
+def stop_listening():
+    global voice_process
+    child = voice_process
+    voice_process = None
+    if child is not None and child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+def watch_voice(child):
+    if child is not voice_process:
+        return
+    exit_code = child.poll()
+    if exit_code is None:
+        root.after(200, watch_voice, child)
+        return
+    stop_listening()
+    voice_button.config(text='Start listening')
+    if exit_code:
+        command_status.config(text=f'Whisper exited ({exit_code}). Check the terminal.')
+
+
+def toggle_listening():
+    global voice_process
+    if voice_process is not None:
+        stop_listening()
+        voice_button.config(text='Start listening')
+        command_status.config(text='Microphone stopped.')
+        return
+
+    whisper_dir = Path.home() / 'whisper.cpp'
+    executable = whisper_dir / 'build/bin/whisper-stream'
+    model = whisper_dir / 'models/ggml-base.bin'
+    for path in (executable, model):
+        if not path.is_file():
+            command_status.config(text=f'Missing Whisper file: {path.name}')
+            print(f'Missing Whisper file: {path}', file=sys.stderr, flush=True)
+            return
+
+    try:
+        # Inherit the terminal so Whisper can display live transcription.
+        voice_process = subprocess.Popen(
+            [
+                str(executable), '-m', str(model), '-l', 'auto',
+                '--no-gpu', '-t', '6', '--step', '1000', '--length', '5000',
+            ],
+            cwd=whisper_dir,
+            env={**os.environ, 'SDL_AUDIODRIVER': 'alsa'},
+            stdin=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        command_status.config(text='Could not start Whisper. Check the terminal.')
+        print(f'Could not start Whisper: {error}', file=sys.stderr, flush=True)
+        return
+
+    voice_button.config(text='Stop listening')
+    command_status.config(text='Listening. Live transcription appears in the terminal.')
+    root.after(200, watch_voice, voice_process)
+
+
+voice_button = tk.Button(command_row, text='Start listening', command=toggle_listening,
+                         bg='#292d36', fg=TEXT, relief=tk.FLAT, padx=10, pady=6)
+voice_button.pack(side='right', padx=(8, 0))
+
+
 def on_close():
     global pending
+    stop_listening()
     save_settings()
     if pending is not None:
         root.after_cancel(pending)
@@ -422,4 +496,7 @@ except (OSError, RuntimeError) as error:
 
 root.protocol('WM_DELETE_WINDOW', on_close)
 update()
-root.mainloop()
+try:
+    root.mainloop()
+finally:
+    stop_listening()
