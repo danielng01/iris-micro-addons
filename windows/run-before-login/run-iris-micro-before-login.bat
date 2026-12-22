@@ -12,13 +12,13 @@ cd /d "%~dp0"
 
 set "LOG=%~dp0debug.log"
 set "PSEXEC=%~dp0PsExec64.exe"
-set "EXE=%~dp0iris-micro.exe"
 set "BAT_FILE=%~f0"
 
 REM Configuration
-set "TEMPERATURE=2600"
-set "BRIGHTNESS=65"
-set "BRIGHTNESS_VARIATION=5"
+set "NIGHT_LIGHT_EXE=%~dp0night-light.exe"
+set "NIGHT_LIGHT_STRENGTH=70"
+set "NIGHT_LIGHT_DISABLE_DELAY=5"
+set "ENABLE_LOG=0"
 set "RETRY_DELAY=1"
 
 REM Check whether already running as SYSTEM
@@ -39,7 +39,11 @@ if errorlevel 1 (
 )
 
 REM Execute embedded PowerShell code
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw = [IO.File]::ReadAllText($env:BAT_FILE); $marker = '# POWERSHELL_' + 'START'; $code = $raw.Substring($raw.IndexOf($marker) + $marker.Length); Invoke-Expression $code" >> "%LOG%" 2>&1
+if "%ENABLE_LOG%"=="1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw = [IO.File]::ReadAllText($env:BAT_FILE); $marker = '# POWERSHELL_' + 'START'; $code = $raw.Substring($raw.IndexOf($marker) + $marker.Length); Invoke-Expression $code" >> "%LOG%" 2>&1
+) else (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$raw = [IO.File]::ReadAllText($env:BAT_FILE); $marker = '# POWERSHELL_' + 'START'; $code = $raw.Substring($raw.IndexOf($marker) + $marker.Length); Invoke-Expression $code" >nul 2>&1
+)
 
 exit /b %errorlevel%
 
@@ -47,10 +51,9 @@ exit /b %errorlevel%
 
 $ErrorActionPreference = 'Stop'
 
-$exe = $env:EXE
-$temperature = $env:TEMPERATURE
-$brightness = [int]$env:BRIGHTNESS
-$variation = [int]$env:BRIGHTNESS_VARIATION
+$nightLight = $env:NIGHT_LIGHT_EXE
+$nightStrength = [int]$env:NIGHT_LIGHT_STRENGTH
+$disableDelay = [int]$env:NIGHT_LIGHT_DISABLE_DELAY
 $delay = [int]$env:RETRY_DELAY
 
 function Write-Log($message) {
@@ -62,8 +65,8 @@ Write-Log "Started"
 Write-Log "Directory: $(Get-Location)"
 Write-Log "Identity: $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 
-if (-not (Test-Path -LiteralPath $exe)) {
-    Write-Log "ERROR: iris-micro.exe not found."
+if (-not (Test-Path -LiteralPath $nightLight)) {
+    Write-Log "ERROR: night-light.exe not found."
     exit 1
 }
 
@@ -413,69 +416,40 @@ foreach ($privilege in $privileges) {
     Write-Log ([IrisLauncher]::EnablePrivilege($privilege))
 }
 
-$attempt = 0
+$enabledSession = $null
 
 while ($true) {
-
-    # Detect Iris or Iris Mini, case-insensitive
-    $iris = Get-Process -Name 'iris','iris-mini*' `
-        -ErrorAction SilentlyContinue
-
-    if ($iris) {
-        Write-Log "Iris detected."
-        Write-Log "Stopping Iris Micro watchdog."
-        exit 0
-    }
-
-    $attempt++
-
-    Write-Output ""
-    Write-Log "Attempt $attempt"
-
-    # Detect active physical console session
     $session = [IrisLauncher]::WTSGetActiveConsoleSessionId()
-
     if ($session -eq 4294967295 -or $session -eq 0) {
         Write-Log "Console session not ready."
         Start-Sleep -Seconds $delay
         continue
     }
 
-    Write-Log "Detected console session: $session"
+    $iris = Get-Process -Name 'iris','iris-mini*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq $session }
 
-    if ($attempt % 2 -eq 1) {
-        $currentBrightness = $brightness - $variation
-    } else {
-        $currentBrightness = $brightness + $variation
+    if ($iris) {
+        Write-Log "Iris detected. Waiting $disableDelay seconds."
+        Start-Sleep -Seconds $disableDelay
+        Write-Log "Disabling Night Light."
+        foreach ($desktop in @('winsta0\Default','winsta0\Winlogon')) {
+            Write-Log ([IrisLauncher]::Launch($session, $desktop, $nightLight, 'off'))
+        }
+        Write-Log "Stopping watchdog."
+        exit 0
     }
 
-    $currentBrightness = [Math]::Max(0, [Math]::Min(100, $currentBrightness))
-    $arguments = "$temperature $currentBrightness"
-    Write-Log "Temperature: ${temperature}K | Brightness: ${currentBrightness}%"
-
-    # Launch on Windows login desktop
-    Write-Log "Launching on Winlogon desktop..."
-
-    $result = [IrisLauncher]::Launch(
-        $session,
-        'winsta0\Winlogon',
-        $exe,
-        $arguments
-    )
-
-    Write-Log $result
-
-    # Launch on normal Windows desktop
-    Write-Log "Launching on Default desktop..."
-
-    $result = [IrisLauncher]::Launch(
-        $session,
-        'winsta0\Default',
-        $exe,
-        $arguments
-    )
-
-    Write-Log $result
+    if ($enabledSession -ne $session) {
+        Write-Log "Enabling Night Light at $nightStrength%."
+        $success = $false
+        foreach ($desktop in @('winsta0\Winlogon','winsta0\Default')) {
+            $result = [IrisLauncher]::Launch($session, $desktop, $nightLight, "on $nightStrength")
+            Write-Log $result
+            if ($result -match '^OK .*ExitCode=0(?: |$)') { $success = $true }
+        }
+        if ($success) { $enabledSession = $session }
+    }
 
     Start-Sleep -Seconds $delay
 }
