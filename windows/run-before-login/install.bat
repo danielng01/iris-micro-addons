@@ -1,18 +1,23 @@
 @echo off
+setlocal
 
-:: Request administrator privileges
-net session >nul 2>&1
-if %errorlevel% neq 0 (
+REM Request administrator privileges
+fltmc >nul 2>&1
+if errorlevel 1 (
     powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
     exit /b
 )
 
-:: Set working directory
 cd /d "%~dp0"
 
-:: Register startup task
+set "TASK=run-iris-micro-before-login"
+
+REM Stop previous task
+schtasks /end /tn "%TASK%" >nul 2>&1
+
+REM Create SYSTEM startup task without delay
 schtasks /create ^
- /tn "run-iris-micro-before-login" ^
+ /tn "%TASK%" ^
  /tr "cmd.exe /c \"%~dp0run-iris-micro-before-login.bat\"" ^
  /sc onstart ^
  /ru SYSTEM ^
@@ -21,9 +26,32 @@ schtasks /create ^
 
 if errorlevel 1 (
     echo Installation failed.
-) else (
-    echo Installation successful.
-    echo Iris Micro will start before Windows login.
+    pause
+    exit /b 1
 )
+
+REM Configure task settings
+powershell -NoProfile -Command "Set-ScheduledTask -TaskName '%TASK%' -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable)"
+
+if errorlevel 1 (
+    echo Failed to configure task settings.
+    pause
+    exit /b 1
+)
+
+REM Run immediately
+schtasks /run /tn "%TASK%"
+
+if errorlevel 1 (
+    echo Failed to start task.
+    pause
+    exit /b 1
+)
+
+echo.
+echo Installation complete.
+echo Startup delay: 0 seconds.
+echo Target session: 1
+echo Iris Micro is configured to run before login.
 
 pause
